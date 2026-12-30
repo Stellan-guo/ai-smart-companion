@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
-from sqlalchemy import Integer, String, DateTime, select
+from sqlalchemy import Integer, String, DateTime, select, update
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from starlette.responses import FileResponse
@@ -127,19 +127,6 @@ async def get_presets() -> ApiResponse:
         ls = sorted(ls.mappings().all(), key=lambda item: item['sort_order'])
         # 这个返回值不是一个列表里面嵌套个字典  所以这里要做下类型转换
         return ApiResponse(code=200, message="伴侣列表获取成功", data=jsonable_encoder(ls))
-    # 文件首先要判断是否存在 不存在会抛出异常
-    # if os.path.exists(DATA_PATH):
-    #     # 打开这个文件
-    #     with open(DATA_PATH, "r", encoding="utf-8") as f:
-    #         # 反序列化这个json文件
-    #         ls = json.load(f)
-    #         # 根据sort_order排序
-    #         ls.sort(key=lambda x: x["sort_order"])
-    #         # 封装进pydantic模型里面返回
-    #         return ApiResponse(code= 200, message= "数据响应成功", data= ls)
-    #
-    # else:
-    #     return ApiResponse(code= 500, message= "资源不存在")
 
 # 格式化文件路径
 def create_path(s: str) -> str:
@@ -149,25 +136,47 @@ def create_path(s: str) -> str:
 def now_time() -> str:
     now = datetime.now()
     return now.strftime("%Y-%m-%d_%H-%M-%S")
+
+
+
+
+
+
+
+
+
+
+
+
+
+# 貌似新建数据库有问题  好像无法新建
 # 定义创建会话的响应函数
 @app.post("/api/sessions", summary="新建会话", response_model=ApiResponse)
 async def create_chat(result: CreateChat) -> ApiResponse:
     logging.info(f"伴侣昵称: {result.nick_name}、伴侣性格: {result.nature}")
-    # 获取当前时间 这样可以拿到当前的会话昵称
-    data_name = now_time()
-    # 将数据保存在JSON文件中
-    with open(create_path(data_name), "w", encoding="utf-8") as f:
-        json.dump(
-            {
-                "data_name": data_name,
-                "nick_name": result.nick_name,
-                "nature": result.nature,
-                "data_chat":[]
-            },
-            f, ensure_ascii=False, indent=4
+    new_time = now_time()
+    async with sessions() as session:
+        session.add(
+            AiSession(session_name=new_time, nick_name=result.nick_name, nature=result.nature,
+                      create_time=datetime.now(), update_time=datetime.now())
         )
-    # 响应数据回前端
-    return ApiResponse(code=200, message="会话创建成功", data=data_name)
+        await session.commit()
+        return ApiResponse(code=200, message="会话创建成功", data=new_time)
+    # 获取当前时间 这样可以拿到当前的会话昵称
+    # data_name = now_time()
+    # # 将数据保存在JSON文件中
+    # with open(create_path(data_name), "w", encoding="utf-8") as f:
+    #     json.dump(
+    #         {
+    #             "data_name": data_name,
+    #             "nick_name": result.nick_name,
+    #             "nature": result.nature,
+    #             "data_chat":[]
+    #         },
+    #         f, ensure_ascii=False, indent=4
+    #     )
+    # # 响应数据回前端
+    # return ApiResponse(code=200, message="会话创建成功", data=data_name)
 
 @app.post("/api/chat", summary="大模型的交互", response_model=ApiResponse)
 async def chat(result:Chat) -> ApiResponse:
@@ -175,38 +184,116 @@ async def chat(result:Chat) -> ApiResponse:
                  f" - 用户消息: {result.message}"
                  f" - 伴侣昵称: {result.nick_name}"
                  f" - 伴侣性格: {result.nature}")
-    # 定义message 先读取一下json文件里面有没有数据
-    with open(create_path(result.session_name), "r", encoding="utf-8") as f:
-        ls = json.load(f)["data_chat"]
-        if not ls:
-            # 空列表 说明没有上下文 我们要自己拼接
-            messages = [
-                {"role": "system", "content": f"你是一个{result.nature}"},
-                {"role": "user", "content": result.message},
-            ]
+    # 拿到session_name之后 先匹配session表  看一下是否有旧聊天记录
+    async with sessions() as session:
+        # 查询数据并封装
+        session_id = await session.execute(
+            select(AiSession.id).where(AiSession.session_name == result.session_name)
+        )
+        flag = False # 标识这个数据是否是新增 默认是不存在的
+        # 将id转化为ROM对象 判断是否存在
+        if session_id.first():
+            flag = True
+            # 先修改session里面的nick_name之类的配置信息
+            await session.execute(
+                update(AiSession).where(AiSession.session_name == result.session_name)
+                .values(nick_name=result.nick_name, nature=result.nature, update_time=datetime.now())
+            )
+            # 存在则需要拿到这个id 去message匹配数据返回
+            session_id = session_id.scalar() # 解包 取出里面的数据
+            # 根据这个数据去message里面查 将多条数据封装进message
+            message = await session.execute(
+                select(AiMessage.role, AiMessage.content).where(AiMessage.session_id == session_id)
+            )
+            # 将这多条数据以字典的形式存储
+            new_message = [{"role": "system", "content": f"你是一个{result.nature}"}]
+            for data in message.mappings().all():
+                new_message.append(dict(data))
+            # 这个new_message就是message的标准上下文格式
         else:
-            # 如果不是空列表 则代表有上下文 我们需要拼接用户消息
-            ls.append({"role": "user", "content": result.message})
-            messages = ls.copy()
-    response = client.chat.completions.create(
-        model="deepseek-flash",
-        messages=messages,
-        stream=False,
-        reasoning_effort="high",
-        extra_body={"thinking": {"type": "disabled"}},
-    )
-    # response.choices[0].message.content
-    # 将数据更新进文件
-    messages.append(
-        {"role": "assistant", "content": response.choices[0].message.content})
-    with open(create_path(result.session_name), "r", encoding="utf-8") as f:
-        dc = json.load(f)
-        dc["data_chat"] = messages.copy()
-    # 写入文件
-    with open(create_path(result.session_name), "w", encoding="utf-8") as f:
-        json.dump(dc, f, ensure_ascii=False, indent=4)
-    # 响应数据
-    return ApiResponse(code=200, message="AI响应成功", data=response.choices[0].message.content)
+            # 如果没有上下文 直接创建message
+            new_message = [{"role": "system", "content": f"你是一个{result.nature}"},
+                           {"role": "user", "content": result.message}]
+            # 如果没有数据 我们要新增message表
+            session.add(
+                AiSession(session_name=result.session_name, nick_name=result.nick_name, nature=result.nature,
+                          create_time=datetime.now(), update_time=datetime.now())
+            )
+            # 新增的话要记录一下session_id的值 方便我们插入数据到message
+        # 查询数据并封装
+        session_id = await session.execute(
+            select(AiSession.id).where(AiSession.session_name == result.session_name)
+        )
+        # 存在则需要拿到这个id 去message匹配数据返回
+        session_id = session_id.scalar() # 解包 取出里面的数据
+        # 拿到message之后响应大模型
+        response = client.chat.completions.create(
+                       model="deepseek-flash",
+                       messages=new_message,
+                       stream=False,
+                       reasoning_effort="high",
+                       extra_body={"thinking": {"type": "disabled"}},
+                   )
+        # 响应回来的数据response.choices[0].message.content
+        # 数据可以直接响应回去 但是响应之前 需要先存进数据库
+        if session_id:
+            if flag:
+                # 如果这个数据之前有 直接增
+                session.add(
+                    AiMessage(session_id=session_id, role='assistant', content=response.choices[0].message.content, create_time=datetime.now())
+                )
+            else:
+                # 如果没有就要新增两条数据 一个是user 一个是assistant
+                session.add(
+                    AiMessage(session_id=session_id, role='user', content=result.message, create_time=datetime.now())
+                )
+                session.add(
+                    AiMessage(session_id=session_id, role='assistant', content=response.choices[0].message.content, create_time=datetime.now())
+                )
+        return ApiResponse(code=200, message="AI响应成功", data=response.choices[0].message.content)
+    # # 定义message 先读取一下json文件里面有没有数据
+    # with open(create_path(result.session_name), "r", encoding="utf-8") as f:
+    #     ls = json.load(f)["data_chat"]
+    #     if not ls:
+    #         # 空列表 说明没有上下文 我们要自己拼接
+    #         messages = [
+    #             {"role": "system", "content": f"你是一个{result.nature}"},
+    #             {"role": "user", "content": result.message},
+    #         ]
+    #     else:
+    #         # 如果不是空列表 则代表有上下文 我们需要拼接用户消息
+    #         ls.append({"role": "user", "content": result.message})
+    #         messages = ls.copy()
+    # response = client.chat.completions.create(
+    #     model="deepseek-flash",
+    #     messages=messages,
+    #     stream=False,
+    #     reasoning_effort="high",
+    #     extra_body={"thinking": {"type": "disabled"}},
+    # )
+    # # response.choices[0].message.content
+    # # 将数据更新进文件
+    # messages.append(
+    #     {"role": "assistant", "content": response.choices[0].message.content})
+    # with open(create_path(result.session_name), "r", encoding="utf-8") as f:
+    #     dc = json.load(f)
+    #     dc["data_chat"] = messages.copy()
+    # # 写入文件
+    # with open(create_path(result.session_name), "w", encoding="utf-8") as f:
+    #     json.dump(dc, f, ensure_ascii=False, indent=4)
+    # # 响应数据
+    # return ApiResponse(code=200, message="AI响应成功", data=response.choices[0].message.content)
+
+
+
+
+
+
+
+
+
+
+
 
 @app.get("/api/sessions", summary="获取会话列表", response_model=ApiResponse)
 async def get_sessions() -> ApiResponse:
