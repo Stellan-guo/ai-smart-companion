@@ -1,0 +1,233 @@
+import json
+from datetime import time, datetime
+from typing import Any
+from fastapi import FastAPI
+from pydantic import BaseModel
+from sqlalchemy import create_engine, Integer, Column, String, DateTime
+from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from starlette.responses import FileResponse
+from starlette.staticfiles import StaticFiles
+import logging
+import os
+from openai import OpenAI
+from pathlib import Path
+
+# 连接数据库  这里要用异步引擎
+# ai_partner = create_engine("mysql+pymysql://root:your_password@localhost:3306/ai_partner", echo=True)
+# 因为要上传到github从而熟悉github 所以这里建议把所有个人信息私密化保存到环境变量中
+db_url = os.environ.get("AI_Partner_MySQL")
+if not db_url:
+    raise RuntimeError("未读取到环境变量 AI_Partner_MySQL，请检查系统环境变量配置")
+ai_partner = create_async_engine(db_url, echo=True)
+
+
+# 定义父类模型
+class Partner(DeclarativeBase):
+    # 三张表子类模型都要继承这个父类  我们可以把共有字段记录在这里
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment='主键ID')
+    pass
+
+# 定义ai_message表的子类模型
+class AiMessage(Partner):
+    __tablename__ = "ai_message"
+    session_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    content: Mapped[str] = mapped_column(String(500), nullable=False)
+    create_time: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    def __repr__(self) -> str:
+        return \
+            f"AiMessage(id={self.id}, session_id={self.session_id}, role={self.role},content={self.content}, create_time={self.create_time})"
+# 定义ai_preset表的子类模型
+class AiPreset(Partner):
+    __tablename__ = "ai_preset"
+    name: Mapped[str] = mapped_column(String(50), nullable=False)
+    nick_name: Mapped[str] = mapped_column(String(50), nullable=False)
+    nature: Mapped[str] = mapped_column(String(500), nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    create_time: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    def __repr__(self) -> str:
+        return \
+            f"AiPreset(id={self.id}, name={self.name}, nick_name={self.nick_name}, nature={self.nature}, sort_order={self.sort_order}, create_time={self.create_time})"
+# 定义ai_session表的子类模型
+class AiSession(Partner):
+    __tablename__ = "ai_session"
+    session_name: Mapped[str] = mapped_column(String(50), nullable=False)
+    nick_name: Mapped[str] = mapped_column(String(50), nullable=False)
+    nature: Mapped[str] = mapped_column(String(500), nullable=False)
+    create_time: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    update_time: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    def __repr__(self) -> str:
+        return \
+            f"AiSession(id={self.id}, session_name={self.session_name}, nick_name={self.nick_name}, nature={self.nature}, create_time={self.create_time}, update_time={self.update_time})"
+
+# A创建I对话客户端
+client = OpenAI(
+    api_key=os.environ.get('DEEPSEEK_API_KEY'),
+    base_url="https://api.deepseek.com",
+)
+app = FastAPI()
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+)
+
+# 挂载css、js文件 为什么会请求这两个url？因为我们的html里面引入了这两个文件
+# 浏览器发送的请求url：http://localhost:8080/static/style.css
+# 浏览器发送的请求url：http://localhost:8080/static/app.js
+# 将上述请求url挂载到本地目录  来本地找文件
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+# 定义个响应数据的pydantic模型
+class ApiResponse(BaseModel):
+    code: int = 200
+    message: str = "操作成功"
+    data: Any = None
+
+# 定义接收新建会话请求参数的pydantic模型
+class CreateChat(BaseModel):
+    nick_name: str
+    nature: str
+
+class Chat(CreateChat):
+    session_name: str
+    message: str
+
+# 创建SQLAlchemy工厂
+sessions = async_sessionmaker(ai_partner)
+# 给路径设置一个常量
+DATA_PATH = "data/companion_presets.json"
+# 用一个目录来存放文件 先判断这个目录是否存在 不存在则建一个目录
+USER_DATA_PATH = "data/user_data"
+# 判断这个目录是否存在 不存在则创建  后续我们将所有用户的文件存在这个目录里
+if not os.path.isdir(USER_DATA_PATH):
+    os.mkdir(USER_DATA_PATH)
+
+@app.get("/")
+async def root():
+    logging.info("开始响应前端界面 将html文件交给浏览器")
+    # 我们可以传入相对路径
+    return FileResponse("static/index.html")
+
+
+@app.get("/api/presets", summary="获取伴侣预设列表", response_model=ApiResponse)
+async def get_presets() -> ApiResponse:
+    # 文件首先要判断是否存在 不存在会抛出异常
+    if os.path.exists(DATA_PATH):
+        # 打开这个文件
+        with open(DATA_PATH, "r", encoding="utf-8") as f:
+            # 反序列化这个json文件
+            ls = json.load(f)
+            # 根据sort_order排序
+            ls.sort(key=lambda x: x["sort_order"])
+            # 封装进pydantic模型里面返回
+            return ApiResponse(code= 200, message= "数据响应成功", data= ls)
+
+    else:
+        return ApiResponse(code= 500, message= "资源不存在")
+
+# 格式化文件路径
+def create_path(s: str) -> str:
+    return USER_DATA_PATH + "/" + s + ".json"
+
+# 获取当前时间  并格式化
+def now_time() -> str:
+    now = datetime.now()
+    return now.strftime("%Y-%m-%d_%H-%M-%S")
+# 定义创建会话的响应函数
+@app.post("/api/sessions", summary="新建会话", response_model=ApiResponse)
+async def create_chat(result: CreateChat) -> ApiResponse:
+    logging.info(f"伴侣昵称: {result.nick_name}、伴侣性格: {result.nature}")
+    # 获取当前时间 这样可以拿到当前的会话昵称
+    data_name = now_time()
+    # 将数据保存在JSON文件中
+    with open(create_path(data_name), "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "data_name": data_name,
+                "nick_name": result.nick_name,
+                "nature": result.nature,
+                "data_chat":[]
+            },
+            f, ensure_ascii=False, indent=4
+        )
+    # 响应数据回前端
+    return ApiResponse(code=200, message="会话创建成功", data=data_name)
+
+@app.post("/api/chat", summary="大模型的交互", response_model=ApiResponse)
+async def chat(result:Chat) -> ApiResponse:
+    logging.info(f"会话名称: {result.session_name}"
+                 f" - 用户消息: {result.message}"
+                 f" - 伴侣昵称: {result.nick_name}"
+                 f" - 伴侣性格: {result.nature}")
+    # 定义message 先读取一下json文件里面有没有数据
+    with open(create_path(result.session_name), "r", encoding="utf-8") as f:
+        ls = json.load(f)["data_chat"]
+        if not ls:
+            # 空列表 说明没有上下文 我们要自己拼接
+            messages = [
+                {"role": "system", "content": f"你是一个{result.nature}"},
+                {"role": "user", "content": result.message},
+            ]
+        else:
+            # 如果不是空列表 则代表有上下文 我们需要拼接用户消息
+            ls.append({"role": "user", "content": result.message})
+            messages = ls.copy()
+    response = client.chat.completions.create(
+        model="deepseek-flash",
+        messages=messages,
+        stream=False,
+        reasoning_effort="high",
+        extra_body={"thinking": {"type": "disabled"}},
+    )
+    # response.choices[0].message.content
+    # 将数据更新进文件
+    messages.append(
+        {"role": "assistant", "content": response.choices[0].message.content})
+    with open(create_path(result.session_name), "r", encoding="utf-8") as f:
+        dc = json.load(f)
+        dc["data_chat"] = messages.copy()
+    # 写入文件
+    with open(create_path(result.session_name), "w", encoding="utf-8") as f:
+        json.dump(dc, f, ensure_ascii=False, indent=4)
+    # 响应数据
+    return ApiResponse(code=200, message="AI响应成功", data=response.choices[0].message.content)
+
+@app.get("/api/sessions", summary="获取会话列表", response_model=ApiResponse)
+async def get_sessions() -> ApiResponse:
+    # 1. 指定目标文件夹路径，创建 Path 对象
+    folder = Path(USER_DATA_PATH)
+
+    # 2. 遍历文件夹内容，筛出 json 文件，取出去掉后缀的文件名
+    names = [p.stem for p in folder.iterdir() if p.is_file() and p.suffix == ".json"]
+
+    # 读取出来的列表信息为names
+    logging.info(f"列表信息为:{names}")
+
+    return ApiResponse(message="获取会话列表成功", data=names)
+
+@app.get("/api/sessions/{session_name}", summary="获取指定对话信息", response_model=ApiResponse)
+async def get_session(session_name: str) -> ApiResponse:
+    # 打开json文件并读取里面的内容
+    with open(create_path(session_name), "r", encoding="utf-8") as f:
+        dc = json.load(f)
+        new_dc = dict()
+        new_dc["nick_name"] = dc["nick_name"]
+        new_dc["nature"] = dc["nature"]
+        new_dc["messages"] = dc["data_chat"]
+        new_dc["session_name"] = session_name
+    # 将信息返回
+    return ApiResponse(message="获取会话信息成功", data=new_dc)
+
+@app.delete("/api/sessions/{session_name}", summary="删除会话", response_model=ApiResponse)
+async def delete_session(session_name: str) -> ApiResponse:
+    target = create_path(session_name)  # 文件完整路径
+    os.remove(target)  # 删除文件
+    return ApiResponse(code=200, message="会话删除成功", data=None)
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="127.0.0.1", port=8000)
+
+
