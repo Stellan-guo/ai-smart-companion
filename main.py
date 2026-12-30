@@ -1,13 +1,12 @@
 import json
-from datetime import time, datetime
+from datetime import datetime
 from typing import Any
-
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Integer, Column, String, DateTime
+from sqlalchemy import Integer, String, DateTime
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 import logging
@@ -18,8 +17,6 @@ from pathlib import Path
 # 加载 .env 配置
 load_dotenv(override=True)
 # 连接数据库  这里要用异步引擎
-# ai_partner = create_engine("mysql+pymysql://root:your_password@localhost:3306/ai_partner", echo=True)
-# 因为要上传到github从而熟悉github 所以这里建议把所有个人信息私密化保存到环境变量中
 db_url = os.environ.get("AI_PARTNER_MYSQL")
 if not db_url:
     raise RuntimeError("未读取到环境变量 AI_Partner_MySQL，请检查系统环境变量配置")
@@ -28,6 +25,7 @@ ai_partner = create_async_engine(db_url, echo=True)
 
 # 定义父类模型
 class Partner(DeclarativeBase):
+    __abstract__ = True # 告诉SQLAlchemy这个是抽象父类  不要当成一张表
     # 三张表子类模型都要继承这个父类  我们可以把共有字段记录在这里
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment='主键ID')
     pass
