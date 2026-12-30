@@ -3,8 +3,9 @@ from datetime import datetime
 from typing import Any
 from dotenv import load_dotenv
 from fastapi import FastAPI
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
-from sqlalchemy import Integer, String, DateTime
+from sqlalchemy import Integer, String, DateTime, select
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from starlette.responses import FileResponse
@@ -115,19 +116,30 @@ async def root():
 
 @app.get("/api/presets", summary="获取伴侣预设列表", response_model=ApiResponse)
 async def get_presets() -> ApiResponse:
+    # 拿到会话对象
+    async with sessions() as session:
+        # 查询数据 select * from ai_preset
+        # 不能在异步里面直接操作  只能等异步数据响应回来了才可以进行mappings，scalar等方法转换结果
+        ls = await session.execute(
+            select(AiPreset.id, AiPreset.name, AiPreset.nick_name, AiPreset.nature, AiPreset.sort_order)
+        )
+        # 本质是一个列表 直接排序
+        ls = sorted(ls.mappings().all(), key=lambda item: item['sort_order'])
+        # 这个返回值不是一个列表里面嵌套个字典  所以这里要做下类型转换
+        return ApiResponse(code=200, message="伴侣列表获取成功", data=jsonable_encoder(ls))
     # 文件首先要判断是否存在 不存在会抛出异常
-    if os.path.exists(DATA_PATH):
-        # 打开这个文件
-        with open(DATA_PATH, "r", encoding="utf-8") as f:
-            # 反序列化这个json文件
-            ls = json.load(f)
-            # 根据sort_order排序
-            ls.sort(key=lambda x: x["sort_order"])
-            # 封装进pydantic模型里面返回
-            return ApiResponse(code= 200, message= "数据响应成功", data= ls)
-
-    else:
-        return ApiResponse(code= 500, message= "资源不存在")
+    # if os.path.exists(DATA_PATH):
+    #     # 打开这个文件
+    #     with open(DATA_PATH, "r", encoding="utf-8") as f:
+    #         # 反序列化这个json文件
+    #         ls = json.load(f)
+    #         # 根据sort_order排序
+    #         ls.sort(key=lambda x: x["sort_order"])
+    #         # 封装进pydantic模型里面返回
+    #         return ApiResponse(code= 200, message= "数据响应成功", data= ls)
+    #
+    # else:
+    #     return ApiResponse(code= 500, message= "资源不存在")
 
 # 格式化文件路径
 def create_path(s: str) -> str:
