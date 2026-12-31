@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
-from sqlalchemy import Integer, String, DateTime, select, update
+from sqlalchemy import Integer, String, DateTime, select, update, delete
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from starlette.responses import FileResponse
@@ -282,23 +282,32 @@ async def get_session(session_name: str) -> ApiResponse:
         data["messages"] = [dict(i) for i in result_message.mappings()]
     return ApiResponse(message="获取会话信息成功", data=data)
 
-
-    # 打开json文件并读取里面的内容
-    # with open(create_path(session_name), "r", encoding="utf-8") as f:
-    #     dc = json.load(f)
-    #     new_dc = dict()
-    #     new_dc["nick_name"] = dc["nick_name"]
-    #     new_dc["nature"] = dc["nature"]
-    #     new_dc["messages"] = dc["data_chat"]
-    #     new_dc["session_name"] = session_name
-    # # 将信息返回
-    # return ApiResponse(message="获取会话信息成功", data=new_dc)
-
 @app.delete("/api/sessions/{session_name}", summary="删除会话", response_model=ApiResponse)
 async def delete_session(session_name: str) -> ApiResponse:
-    target = create_path(session_name)  # 文件完整路径
-    os.remove(target)  # 删除文件
-    return ApiResponse(code=200, message="会话删除成功", data=None)
+    # 删除数据 会关联两个表 session和message  先删session表取出里面的id  根据id去删除message的数据
+    async with sessions() as session:
+        # 先拿到id
+        session_id = await session.execute(
+            select(AiSession.id).where(AiSession.session_name == session_name)
+        )
+        # 这个id是一个result对象 result对象套着一个Row对象 我们可以去壳
+        session_id = session_id.scalars().one()
+        # 删除两个表的数据
+        await session.execute(
+            delete(AiSession).where(AiSession.id == session_id)
+        )
+        await session.execute(
+            delete(AiMessage).where(AiMessage.session_id == session_id)
+        )
+        # 提交
+        await session.commit()
+        # 返回数据
+        return ApiResponse(code=200, message="会话删除成功", data=None)
+
+
+    # target = create_path(session_name)  # 文件完整路径
+    # os.remove(target)  # 删除文件
+    # return ApiResponse(code=200, message="会话删除成功", data=None)
 
 if __name__ == "__main__":
     import uvicorn
