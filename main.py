@@ -245,16 +245,14 @@ async def chat(result:Chat) -> ApiResponse:
 
 @app.get("/api/sessions", summary="获取会话列表", response_model=ApiResponse)
 async def get_sessions() -> ApiResponse:
-    # 1. 指定目标文件夹路径，创建 Path 对象
-    folder = Path(USER_DATA_PATH)
-
-    # 2. 遍历文件夹内容，筛出 json 文件，取出去掉后缀的文件名
-    names = [p.stem for p in folder.iterdir() if p.is_file() and p.suffix == ".json"]
-
-    # 读取出来的列表信息为names
-    logging.info(f"列表信息为:{names}")
-
-    return ApiResponse(message="获取会话列表成功", data=names)
+    # 读取session表格里的数据 并封装成列表返回即可
+    async with sessions() as session:
+        # select session_name from ai_session
+        ls = await session.execute(
+            select(AiSession.session_name)
+        )
+    # 降序排序
+    return ApiResponse(message="获取会话列表成功", data=sorted(ls.scalars().all(), reverse=True))
 
 @app.get("/api/sessions/{session_name}", summary="获取指定对话信息", response_model=ApiResponse)
 async def get_session(session_name: str) -> ApiResponse:
