@@ -256,16 +256,43 @@ async def get_sessions() -> ApiResponse:
 
 @app.get("/api/sessions/{session_name}", summary="获取指定对话信息", response_model=ApiResponse)
 async def get_session(session_name: str) -> ApiResponse:
+    # 根据获取到的session_name去session表中查id  根据id去message表中匹配数据并返回
+    async with sessions() as session:
+        # select id,session_name,nick_name,nature from ai_session where session_name = session_name
+        result = await session.execute(
+            select(AiSession.id, AiSession.nick_name, AiSession.nature
+            ).where(AiSession.session_name == session_name)
+        )
+        session_data = result.mappings().one()
+        # session_data = {'id': 13, 'nick_name': '小甜甜', 'nature': '活泼开朗的东北姑娘，说话直爽，爱唠嗑，带点大碴子味儿，特别热情暖心'}
+        # 初步封装data数据
+        data = {
+            "nick_name": session_data["nick_name"],
+            "nature": session_data["nature"],
+            "session_name": session_name,
+        }
+        # 封装message并加入data即可
+        # 根据这个id去message中匹配数据
+        # select role,content from message where session_id = id
+        result_message = await session.execute(
+            select(AiMessage.role, AiMessage.content)
+            .where(AiMessage.session_id == session_data["id"])
+        )
+        # 返回回来的数据封装成字典的形式 注意这是RowMapping对象 不是字典/JSON 直接返回会报错
+        data["messages"] = [dict(i) for i in result_message.mappings()]
+    return ApiResponse(message="获取会话信息成功", data=data)
+
+
     # 打开json文件并读取里面的内容
-    with open(create_path(session_name), "r", encoding="utf-8") as f:
-        dc = json.load(f)
-        new_dc = dict()
-        new_dc["nick_name"] = dc["nick_name"]
-        new_dc["nature"] = dc["nature"]
-        new_dc["messages"] = dc["data_chat"]
-        new_dc["session_name"] = session_name
-    # 将信息返回
-    return ApiResponse(message="获取会话信息成功", data=new_dc)
+    # with open(create_path(session_name), "r", encoding="utf-8") as f:
+    #     dc = json.load(f)
+    #     new_dc = dict()
+    #     new_dc["nick_name"] = dc["nick_name"]
+    #     new_dc["nature"] = dc["nature"]
+    #     new_dc["messages"] = dc["data_chat"]
+    #     new_dc["session_name"] = session_name
+    # # 将信息返回
+    # return ApiResponse(message="获取会话信息成功", data=new_dc)
 
 @app.delete("/api/sessions/{session_name}", summary="删除会话", response_model=ApiResponse)
 async def delete_session(session_name: str) -> ApiResponse:
