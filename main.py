@@ -262,7 +262,7 @@ async def get_sessions(session: AsyncSession = Depends(get_session)) -> ApiRespo
     return ApiResponse(message="获取会话列表成功", data=sorted(ls.scalars().all(), reverse=True))
 
 @app.get("/api/sessions/{session_name}", summary="获取指定对话信息", response_model=ApiResponse)
-async def get_session(session_name: str, session: AsyncSession = Depends(get_session)) -> ApiResponse:
+async def get_user_session(session_name: str, session: AsyncSession = Depends(get_session)) -> ApiResponse:
     # 根据获取到的session_name去session表中查id  根据id去message表中匹配数据并返回
     # select id,session_name,nick_name,nature from ai_session where session_name = session_name
     result = await session.execute(
@@ -289,23 +289,23 @@ async def get_session(session_name: str, session: AsyncSession = Depends(get_ses
     return ApiResponse(message="获取会话信息成功", data=data)
 
 @app.delete("/api/sessions/{session_name}", summary="删除会话", response_model=ApiResponse)
-async def delete_session(session_name: str, session: AsyncSession = Depends(get_session)) -> ApiResponse:
+async def delete_session(session_name: str, session_user: AsyncSession = Depends(get_session)) -> ApiResponse:
     # 删除数据 会关联两个表 session和message  先删session表取出里面的id  根据id去删除message的数据
     # 先拿到id
-    session_id = await session.execute(
+    session_id = await session_user.execute(
         select(AiSession.id).where(AiSession.session_name == session_name)
     )
     # 这个id是一个result对象 result对象套着一个Row对象 我们可以去壳
     session_id = session_id.scalars().one()
     # 删除两个表的数据
-    await session.execute(
+    await session_user.execute(
         delete(AiSession).where(AiSession.id == session_id)
     )
-    await session.execute(
+    await session_user.execute(
         delete(AiMessage).where(AiMessage.session_id == session_id)
     )
     # 提交
-    await session.commit()
+    await session_user.commit()
     # 返回数据
     return ApiResponse(code=200, message="会话删除成功", data=None)
 
